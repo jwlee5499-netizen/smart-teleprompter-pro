@@ -383,20 +383,46 @@ export async function testSttEngineConnection(
     });
   }
 
-  // OpenAI
+  // OpenAI (브라우저 직접 호출 지원 — GitHub Pages 및 로컬 모두 별도 서버 없이 동작!)
   const key = config.openaiApiKey.trim();
   if (!key) return { ok: false, message: 'OpenAI API 키를 입력해 주세요.' };
-  const testEndpoint = config.openaiProxyUrl.trim()
-    ? config.openaiProxyUrl.trim().replace(/\/openai-transcribe\/?$/, '/openai-test')
-    : '/api/openai-test';
+  const customProxy = config.openaiProxyUrl.trim();
+  const testEndpoint = customProxy
+    ? customProxy.replace(/\/openai-transcribe\/?$/, '/openai-test')
+    : 'https://api.openai.com/v1/models';
+  const testHeaders: Record<string, string> = customProxy
+    ? { 'X-OpenAI-Api-Key': key }
+    : { Authorization: `Bearer ${key}` };
+
   try {
     const res = await fetch(testEndpoint, {
       method: 'GET',
-      headers: { 'X-OpenAI-Api-Key': key },
+      headers: testHeaders,
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok && data?.ok !== false) {
-      return { ok: true, message: data?.message || 'OpenAI API 연결 성공!' };
+      return {
+        ok: true,
+        message: `OpenAI (${config.openaiModel || 'gpt-4o-mini-transcribe'}) 연결 성공!`,
+      };
+    }
+    if (res.status === 401) {
+      return {
+        ok: false,
+        message: 'OpenAI API 키가 유효하지 않습니다. (sk-... 키가 정확한지 확인해 주세요)',
+      };
+    }
+    if (res.status === 429) {
+      return {
+        ok: false,
+        message: 'OpenAI 크레딧(결제 잔액)이 부족하거나 한도를 초과했습니다. OpenAI Billing에서 잔액을 확인해 주세요.',
+      };
+    }
+    if (res.status === 403) {
+      return {
+        ok: false,
+        message: '이 OpenAI API 키에 모델 접근 권한이 없습니다. 키 권한 설정을 확인해 주세요.',
+      };
     }
     return {
       ok: false,
@@ -405,7 +431,7 @@ export async function testSttEngineConnection(
   } catch (err: any) {
     return {
       ok: false,
-      message: `OpenAI 프록시 연결 실패: 로컬 개발 서버(npm run dev)에서 실행 중인지 확인해 주세요. (${err?.message || ''})`,
+      message: `OpenAI 서버 연결 실패: 네트워크 상태 또는 광고 차단/보안 프로그램을 확인해 주세요. (${err?.message || ''})`,
     };
   }
 }
@@ -926,7 +952,11 @@ export class ProSpeechTracker {
       return;
     }
 
-    const endpoint = this.config.openaiProxyUrl.trim() || '/api/openai-transcribe';
+    const customProxy = this.config.openaiProxyUrl.trim();
+    const endpoint = customProxy || 'https://api.openai.com/v1/audio/transcriptions';
+    const requestHeaders: Record<string, string> = customProxy
+      ? { 'X-OpenAI-Api-Key': apiKey }
+      : { Authorization: `Bearer ${apiKey}` };
     const langCode = (this.language || 'ko-KR').split('-')[0].toLowerCase();
     const { terms } = extractScriptVocabulary(this.scriptContextText, 35);
     const vocabPromptBase = this.config.enableScriptVocabularyBoost && terms.length > 0
@@ -1002,13 +1032,18 @@ export class ProSpeechTracker {
       try {
         const res = await fetch(endpoint, {
           method: 'POST',
-          headers: { 'X-OpenAI-Api-Key': apiKey },
+          headers: requestHeaders,
           body: form,
         });
         if (!this.isListeningRequested || mySessionId !== this.sessionId) return;
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          const errMsg = data?.error?.message || `OpenAI 음성인식 오류 (HTTP ${res.status})`;
+          const errMsg =
+            res.status === 401
+              ? 'OpenAI API 키가 유효하지 않습니다. [AI 엔진 설정]에서 키를 확인해 주세요.'
+              : res.status === 429
+              ? 'OpenAI 크레딧(결제 잔액)이 부족하거나 호출 한도를 초과했습니다.'
+              : data?.error?.message || `OpenAI 음성인식 오류 (HTTP ${res.status})`;
           this.logPro('OPENAI_ERR', errMsg);
           this.onErrorCallback?.(errMsg);
           return;
@@ -1022,7 +1057,7 @@ export class ProSpeechTracker {
       } catch (err: any) {
         if (mySessionId === this.sessionId) {
           this.logPro('OPENAI_NET_ERR', err?.message || 'network');
-          this.onErrorCallback?.('OpenAI 로컬 프록시 연결 실패: npm run dev 환경인지 확인해 주세요.');
+          this.onErrorCallback?.('OpenAI 서버 연결 실패: 인터넷 연결 또는 방화벽을 확인해 주세요.');
         }
       } finally {
         this.openaiInFlight = false;

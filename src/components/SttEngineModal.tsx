@@ -64,7 +64,7 @@ const ENGINE_CARDS: Array<{
     title: 'OpenAI Transcribe',
     badge: '문맥 프롬프트',
     badgeClass: 'bg-purple-500/20 text-purple-300 border-purple-500/40',
-    desc: 'gpt-4o-mini-transcribe / Whisper 기반. 대본 프롬프트 주입 + 무음 구간 자동 제외. 내장 로컬 프록시로 CORS 없이 즉시 작동.',
+    desc: 'gpt-4o-mini-transcribe / Whisper 기반. 대본 프롬프트 주입 + 무음 구간 자동 제외. 브라우저에서 직접 호출되어 GitHub Pages에서도 즉시 작동.',
     latency: '약 1.5초',
     cost: '약 250~500원/시간 (침묵 0원)',
     keyUrl: 'https://platform.openai.com/api-keys',
@@ -322,7 +322,7 @@ export const SttEngineModal: React.FC<SttEngineModalProps> = ({
                   ))}
                 </div>
                 <p className="text-[11px] text-gray-400">
-                  ※ OpenAI는 로컬 실행 서버(<code className="text-gray-300">npm run dev</code> 또는 <code className="text-gray-300">npm run preview</code>)의 내장 프록시(<code className="text-gray-300">/api/openai-transcribe</code>)를 통해 CORS 없이 자동 중계됩니다.
+                  ※ 브라우저에서 OpenAI API로 직접 안전하게 연결되어 GitHub Pages와 로컬 PC 모두에서 즉시 작동합니다. (API 사용 크레딧이 충전된 OpenAI 키가 필요합니다)
                 </p>
               </div>
             )}

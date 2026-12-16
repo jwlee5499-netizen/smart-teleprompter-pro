@@ -62,7 +62,6 @@ const PrompterScreenComponent: React.FC<PrompterScreenProps> = ({
   const confirmedTargetYRef = useRef<number>(0);
   const predictedTargetYRef = useRef<number>(0);
   const maxSafeCeilingYRef = useRef<number>(0);
-  const isSentenceTransitionRef = useRef<boolean>(false);
   const manualTargetYRef = useRef<number>(0);
   const isGlidingManualRef = useRef<boolean>(false);
   const shouldSyncGuideOnGlideEndRef = useRef<boolean>(false);
@@ -216,7 +215,7 @@ const PrompterScreenComponent: React.FC<PrompterScreenProps> = ({
     (
       tokenIdx: number,
       includeIntraLineProgress: boolean
-    ): { confirmedY: number; safeCeilingY: number; isTransition: boolean } | null => {
+    ): { confirmedY: number; safeCeilingY: number } | null => {
       if (tokens.length === 0) return null;
 
       if (!layoutCacheValidRef.current || tokenYCacheRef.current.length !== tokens.length) {
@@ -232,7 +231,6 @@ const PrompterScreenComponent: React.FC<PrompterScreenProps> = ({
         return {
           confirmedY: currentRowY,
           safeCeilingY: currentRowY,
-          isTransition: false,
         };
       }
 
@@ -268,35 +266,32 @@ const PrompterScreenComponent: React.FC<PrompterScreenProps> = ({
       const hasNextRow = nextRowStartIdx !== -1 && nextRowY > currentRowY;
       const hasNextSentence = nextSentenceY > currentRowY;
 
-      // [핵심 1: 지금 말하는 문장이 끝나면, 다음에 읽어야 할 문장(nextSentenceY)을 빠르고 부드럽게 가이드라인 중앙에 배치하고
+      // [핵심 1: 지금 말하는 문장이 끝나면, 다음에 읽어야 할 문장(nextSentenceY)을 정확히 가이드라인 중앙에 배치하고
       //  아직 읽지 않은 다음 문장이 가이드라인을 1px도 넘어가지 않도록 safeCeilingY === nextSentenceY로 엄격 잠금!]
       if (isAtSentenceEnd) {
         if (hasNextSentence) {
           return {
             confirmedY: nextSentenceY,
             safeCeilingY: nextSentenceY,
-            isTransition: true,
           };
         }
         return {
           confirmedY: currentRowY,
           safeCeilingY: currentRowY,
-          isTransition: false,
         };
       }
 
-      // [핵심 2: 긴 문장 내에서 한 줄이 끝나면, 다음에 읽어야 할 줄(nextRowY)을 신속하게 가이드라인 중앙에 안착시키고 절대 넘지 않음]
+      // [핵심 2: 긴 문장 내에서 한 줄이 끝나면, 다음에 읽어야 할 줄(nextRowY)을 정확히 가이드라인 중앙에 안착시키고 절대 넘지 않음]
       const isAtRowEnd = clampedIdx >= rowEndIdx - 1;
       if (isAtRowEnd && hasNextRow) {
         return {
           confirmedY: nextRowY,
           safeCeilingY: nextRowY,
-          isTransition: true,
         };
       }
 
       // [핵심 3: 현재 줄 내부를 읽고 있는 동안]
-      // - 현재 읽고 있는 줄이 가이드라인 안에 머물도록 진행률을 보간합니다.
+      // - 현재 읽고 있는 줄이 가이드라인 안에 머물도록 진행률을 완만하게(0% -> 70%) 보간합니다.
       // - safeCeilingY는 반드시 Math.min(hardBoundaryY, ...)로 제한하여
       //   아직 읽지 않은 다음 줄/다음 문장(hardBoundaryY)이 가이드라인 위로 먼저 넘어가 버리는 현상을 100% 원천 차단합니다!
       const hardBoundaryY = isLastRowOfSentence
@@ -308,18 +303,13 @@ const PrompterScreenComponent: React.FC<PrompterScreenProps> = ({
         : currentRowY;
 
       const rawBoundarySpan = Math.max(0, hardBoundaryY - currentRowY);
-      const intraRowSpan = Math.min(rawBoundarySpan, lineHeightPx * 0.90);
-      const isNearSentenceEnd =
-        isLastRowOfSentence &&
-        tokensInRow >= 3 &&
-        clampedIdx >= lastNonParenSentenceTokenIdx - 1;
-      const baseProgress = Math.min(0.84, (wordOrderInRow + 0.5) / Math.max(1, tokensInRow));
-      const progressFraction = isNearSentenceEnd ? Math.max(baseProgress, 0.82) : baseProgress;
+      const intraRowSpan = Math.min(rawBoundarySpan, lineHeightPx * 0.72);
+      const progressFraction = Math.min(0.85, (wordOrderInRow + 0.5) / Math.max(1, tokensInRow));
       const confirmedY = currentRowY + progressFraction * intraRowSpan;
-      const cruiseLeadPx = Math.min(intraRowSpan * 0.28, lineHeightPx * 0.20);
+      const cruiseLeadPx = Math.min(intraRowSpan * 0.30, lineHeightPx * 0.22);
       const safeCeilingY = Math.min(hardBoundaryY, confirmedY + cruiseLeadPx);
 
-      return { confirmedY, safeCeilingY, isTransition: false };
+      return { confirmedY, safeCeilingY };
     },
     [tokens, lineHeightPx, rebuildLayoutCache, sentenceNavCache]
   );
@@ -376,7 +366,6 @@ const PrompterScreenComponent: React.FC<PrompterScreenProps> = ({
     confirmedTargetYRef.current = 0;
     predictedTargetYRef.current = 0;
     maxSafeCeilingYRef.current = 0;
-    isSentenceTransitionRef.current = false;
     manualTargetYRef.current = 0;
     velocityRef.current = 0;
     lastConfirmedYRef.current = 0;
@@ -430,7 +419,6 @@ const PrompterScreenComponent: React.FC<PrompterScreenProps> = ({
       confirmedTargetYRef.current = clampedY;
       predictedTargetYRef.current = clampedY;
       maxSafeCeilingYRef.current = clampedY;
-      isSentenceTransitionRef.current = false;
       lastConfirmedYRef.current = clampedY;
       lastMatchTimeRef.current = 0;
       shouldSyncGuideOnGlideEndRef.current = false;
@@ -456,7 +444,6 @@ const PrompterScreenComponent: React.FC<PrompterScreenProps> = ({
       confirmedTargetYRef.current = clampedY;
       predictedTargetYRef.current = clampedY;
       maxSafeCeilingYRef.current = clampedY;
-      isSentenceTransitionRef.current = false;
       lastConfirmedYRef.current = clampedY;
       track.style.transform = `translate3d(0, -${clampedY.toFixed(2)}px, 0)`;
     };
@@ -525,13 +512,6 @@ const PrompterScreenComponent: React.FC<PrompterScreenProps> = ({
 
       if (bounds.safeCeilingY > maxSafeCeilingYRef.current) {
         maxSafeCeilingYRef.current = bounds.safeCeilingY;
-      }
-
-      // 현재 문장/줄을 다 읽었을 때는 다음 문장을 가이드라인 중앙에 신속히 배치하도록 전환 가속 활성화
-      if (bounds.isTransition && bounds.confirmedY > scrollYRef.current + 1.5) {
-        isSentenceTransitionRef.current = true;
-      } else if (!bounds.isTransition) {
-        isSentenceTransitionRef.current = false;
       }
     };
 
@@ -644,26 +624,15 @@ const PrompterScreenComponent: React.FC<PrompterScreenProps> = ({
               const posError = confirmedTargetYRef.current - scrollYRef.current;
 
               // ★ 절대 상한선: 아직 읽지 않은 다음 문장/줄(maxSafeCeilingYRef)을 단 1px도 초과하지 않음!
-              //   (읽지 않은 문장이 가이드라인 밖으로 넘어가는 현상을 100% 차단)
+              //   (이전 +2.6줄 강제 순항이 읽지 않은 문장을 가이드라인 밖으로 밀어내던 원인을 완전히 제거)
               const effectiveCeilingY = Math.min(maxScrollY, maxSafeCeilingYRef.current);
               const headroomToCeiling = Math.max(0, effectiveCeilingY - scrollYRef.current);
 
-              if (headroomToCeiling <= 1.2) {
-                isSentenceTransitionRef.current = false;
-              }
-
-              const isSoftDocking = isSentenceTransitionRef.current && posError > 1.0;
               const isCatchingUp = posError > lh * 1.3;
-              const maxDecel = isSoftDocking
-                ? lh * 1.85
-                : isCatchingUp
-                ? lh * 1.65
-                : lh * 1.20;
-              const maxSafeVelocity = isSoftDocking
-                ? lh * 1.55
-                : isCatchingUp
-                ? Math.min(lh * 2.0, lh * 1.05 + posError * 0.85)
-                : lh * 1.20;
+              const maxDecel = isCatchingUp ? lh * 1.4 : lh * 1.05;
+              const maxSafeVelocity = isCatchingUp
+                ? Math.min(lh * 1.9, lh * 0.95 + posError * 0.8)
+                : lh * 1.1;
 
               let desiredVelocity = 0;
 
@@ -671,15 +640,15 @@ const PrompterScreenComponent: React.FC<PrompterScreenProps> = ({
                 const brakingLimitVelocity = Math.sqrt(2 * maxDecel * headroomToCeiling);
 
                 if (posError > 0.6) {
-                  // 튀는 느낌(팍팍 넘어감) 없이 자연스러운 등속 컨베이어 흐름으로 다음 문장을 가이드라인에 부드럽게 안착
-                  const gain = isSoftDocking ? 1.65 : isCatchingUp ? 1.35 : 1.15;
-                  const followSpeed = baseCruiseSpeed * 0.85 + posError * gain;
+                  // 확정된 목표 위치(가이드라인 안쪽)까지 부드럽게 이동해 정확히 가이드라인 중앙에 안착
+                  const gain = isCatchingUp ? 1.25 : 1.05;
+                  const followSpeed = baseCruiseSpeed * 0.82 + posError * gain;
                   desiredVelocity = Math.min(maxSafeVelocity, followSpeed, brakingLimitVelocity);
                 } else if (isVoiceAudiblyActive && timeSinceLastMatch < 1400) {
                   // 같은 줄 안에서 다음 단어 패킷이 오는 짧은 사이(0.3~0.5초)만 safeCeilingY 이내에서 미세 순항
                   desiredVelocity = Math.min(
                     maxSafeVelocity,
-                    baseCruiseSpeed * 0.52,
+                    baseCruiseSpeed * 0.50,
                     brakingLimitVelocity
                   );
                 } else {
@@ -689,8 +658,8 @@ const PrompterScreenComponent: React.FC<PrompterScreenProps> = ({
                 desiredVelocity = 0;
               }
 
-              // 부드러운 감속 필터 + 상한선 안전 제동으로 가이드라인 중앙에 자연스럽게 안착
-              const smoothRate = desiredVelocity >= velocityRef.current ? 6.5 : 8.5;
+              // 부드러운 감속 필터 + 상한선 안전 제동으로 가이드라인 중앙에 딱 안착
+              const smoothRate = desiredVelocity >= velocityRef.current ? 6.5 : 9.0;
               const alpha = 1 - Math.exp(-dt * smoothRate);
               const smoothed = velocityRef.current + (desiredVelocity - velocityRef.current) * alpha;
               const hardCap =
@@ -705,7 +674,6 @@ const PrompterScreenComponent: React.FC<PrompterScreenProps> = ({
                 scrollYRef.current = Math.max(0, Math.min(maxScrollY, nextY));
               } else if (headroomToCeiling <= 0.25) {
                 velocityRef.current = 0;
-                isSentenceTransitionRef.current = false;
               }
             }
           }
@@ -776,7 +744,6 @@ const PrompterScreenComponent: React.FC<PrompterScreenProps> = ({
       confirmedTargetYRef.current = nextY;
       predictedTargetYRef.current = nextY;
       maxSafeCeilingYRef.current = nextY;
-      isSentenceTransitionRef.current = false;
       lastConfirmedYRef.current = nextY;
       velocityRef.current = 0;
       shouldSyncGuideOnGlideEndRef.current = true;

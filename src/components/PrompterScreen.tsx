@@ -308,10 +308,15 @@ const PrompterScreenComponent: React.FC<PrompterScreenProps> = ({
         : currentRowY;
 
       const rawBoundarySpan = Math.max(0, hardBoundaryY - currentRowY);
-      const intraRowSpan = Math.min(rawBoundarySpan, lineHeightPx * 0.78);
-      const progressFraction = Math.min(0.90, (wordOrderInRow + 0.55) / Math.max(1, tokensInRow));
+      const intraRowSpan = Math.min(rawBoundarySpan, lineHeightPx * 0.90);
+      const isNearSentenceEnd =
+        isLastRowOfSentence &&
+        tokensInRow >= 3 &&
+        clampedIdx >= lastNonParenSentenceTokenIdx - 1;
+      const baseProgress = Math.min(0.84, (wordOrderInRow + 0.5) / Math.max(1, tokensInRow));
+      const progressFraction = isNearSentenceEnd ? Math.max(baseProgress, 0.82) : baseProgress;
       const confirmedY = currentRowY + progressFraction * intraRowSpan;
-      const cruiseLeadPx = Math.min(intraRowSpan * 0.30, lineHeightPx * 0.22);
+      const cruiseLeadPx = Math.min(intraRowSpan * 0.28, lineHeightPx * 0.20);
       const safeCeilingY = Math.min(hardBoundaryY, confirmedY + cruiseLeadPx);
 
       return { confirmedY, safeCeilingY, isTransition: false };
@@ -647,18 +652,18 @@ const PrompterScreenComponent: React.FC<PrompterScreenProps> = ({
                 isSentenceTransitionRef.current = false;
               }
 
-              const isSnappyTransition = isSentenceTransitionRef.current && posError > 1.2;
+              const isSoftDocking = isSentenceTransitionRef.current && posError > 1.0;
               const isCatchingUp = posError > lh * 1.3;
-              const maxDecel = isSnappyTransition
-                ? lh * 5.6
+              const maxDecel = isSoftDocking
+                ? lh * 1.85
                 : isCatchingUp
-                ? lh * 2.2
-                : lh * 1.4;
-              const maxSafeVelocity = isSnappyTransition
-                ? Math.min(lh * 4.0, lh * 2.1 + posError * 2.8)
+                ? lh * 1.65
+                : lh * 1.20;
+              const maxSafeVelocity = isSoftDocking
+                ? lh * 1.55
                 : isCatchingUp
-                ? Math.min(lh * 2.4, lh * 1.2 + posError * 1.1)
-                : lh * 1.35;
+                ? Math.min(lh * 2.0, lh * 1.05 + posError * 0.85)
+                : lh * 1.20;
 
               let desiredVelocity = 0;
 
@@ -666,18 +671,15 @@ const PrompterScreenComponent: React.FC<PrompterScreenProps> = ({
                 const brakingLimitVelocity = Math.sqrt(2 * maxDecel * headroomToCeiling);
 
                 if (posError > 0.6) {
-                  // 문장 완료 전환 시에는 다음 문장을 약 0.35~0.45초 내에 가이드라인 중앙에 신속 안착,
-                  // 읽는 중에는 부드럽게 추종 (단, brakingLimitVelocity + effectiveCeilingY로 1px도 초과 불가)
-                  const gain = isSnappyTransition ? 4.8 : isCatchingUp ? 1.8 : 1.35;
-                  const followSpeed = isSnappyTransition
-                    ? Math.max(baseCruiseSpeed * 1.8, posError * gain)
-                    : baseCruiseSpeed * 0.9 + posError * gain;
+                  // 튀는 느낌(팍팍 넘어감) 없이 자연스러운 등속 컨베이어 흐름으로 다음 문장을 가이드라인에 부드럽게 안착
+                  const gain = isSoftDocking ? 1.65 : isCatchingUp ? 1.35 : 1.15;
+                  const followSpeed = baseCruiseSpeed * 0.85 + posError * gain;
                   desiredVelocity = Math.min(maxSafeVelocity, followSpeed, brakingLimitVelocity);
                 } else if (isVoiceAudiblyActive && timeSinceLastMatch < 1400) {
                   // 같은 줄 안에서 다음 단어 패킷이 오는 짧은 사이(0.3~0.5초)만 safeCeilingY 이내에서 미세 순항
                   desiredVelocity = Math.min(
                     maxSafeVelocity,
-                    baseCruiseSpeed * 0.55,
+                    baseCruiseSpeed * 0.52,
                     brakingLimitVelocity
                   );
                 } else {
@@ -687,12 +689,8 @@ const PrompterScreenComponent: React.FC<PrompterScreenProps> = ({
                 desiredVelocity = 0;
               }
 
-              // 부드러운 감속 필터 + 상한선 안전 제동으로 가이드라인 중앙에 딱 안착
-              const smoothRate = isSnappyTransition
-                ? 18.0
-                : desiredVelocity >= velocityRef.current
-                ? 8.0
-                : 10.5;
+              // 부드러운 감속 필터 + 상한선 안전 제동으로 가이드라인 중앙에 자연스럽게 안착
+              const smoothRate = desiredVelocity >= velocityRef.current ? 6.5 : 8.5;
               const alpha = 1 - Math.exp(-dt * smoothRate);
               const smoothed = velocityRef.current + (desiredVelocity - velocityRef.current) * alpha;
               const hardCap =

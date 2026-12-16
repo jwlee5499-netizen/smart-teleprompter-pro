@@ -21,6 +21,7 @@ import {
   saveSttEngineConfig,
   getActiveEngineLabel,
 } from './utils/proSpeechEngines';
+import { ReadingTimeline } from './utils/readingTimeline';
 import {
   loadCloudSyncConfig,
   saveCloudSyncConfig,
@@ -176,6 +177,7 @@ export function App() {
   const [resetRevision, setResetRevision] = useState<number>(0);
 
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
+  const [isTimerRunning, setIsTimerRunning] = useState<boolean>(false);
   const [progressPercent, setProgressPercent] = useState<number>(0);
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [editorStage, setEditorStage] = useState<'home' | 'ready'>('home');
@@ -216,6 +218,7 @@ export function App() {
 
   // Refs for real-time speech & mouse interaction (Single Source of Truth without triggering App re-renders)
   const speechTrackerRef = useRef<ProSpeechTracker | null>(null);
+  const readingTimelineRef = useRef<ReadingTimeline>(new ReadingTimeline());
   const speechMatchHandlerRef = useRef<((tokenIdx: number) => void) | null>(null);
   const tokenIndexRef = useRef<number>(0);
   const hasSpokenStartedRef = useRef<boolean>(hasSpokenStarted);
@@ -290,13 +293,25 @@ export function App() {
     return sIdx;
   }, [tokens]);
 
+  // 첫 번째 실제 발화 토큰 인덱스 계산 (표지/비발화 줄을 제외한 실제 대본 시작점)
+  const firstSpokenTokenIndex = useMemo(() => {
+    const idx = tokens.findIndex((t) => !isSkippableToken(t));
+    return idx >= 0 ? idx : 0;
+  }, [tokens]);
+
+  useEffect(() => {
+    readingTimelineRef.current.setFirstSpokenTokenIndex(firstSpokenTokenIndex);
+  }, [firstSpokenTokenIndex]);
+
   const handleSelectScript = useCallback(
     (id: string) => {
       resetVoiceJumpLocks();
+      readingTimelineRef.current.reset(0);
       setCurrentScriptId(id);
       setIsPlaying(false);
       hasSpokenStartedRef.current = false;
       setHasSpokenStarted(false);
+      setIsTimerRunning(false);
       tokenIndexRef.current = 0;
       setCurrentSpokenTokenIndex(0);
       setManualJumpRevision(0);
@@ -307,7 +322,7 @@ export function App() {
     [resetVoiceJumpLocks]
   );
 
-  // NG 대처: 왼쪽 화살표(←) 누르면 비발화 삽입글을 건너뛰고 직전 '실제 발화 문장'으로 이동
+  // NG 대처: 왼쪽 화살표(←) 누르면 비발화 삽입글을 건너뛰고 직전 '실제 발화 문장'으로 이동 + 해당 문장 시간대로 타이머 복원
   const handleRewindLine = useCallback(() => {
     if (sentenceLines.length === 0) return;
 
@@ -328,9 +343,15 @@ export function App() {
       resetVoiceJumpLocks();
       tokenIndexRef.current = targetTokenIdx;
       const rewTok = tokens[targetTokenIdx];
+      const rewoundSec = readingTimelineRef.current.seekToPosition(
+        targetTokenIdx,
+        rewTok?.sentenceIndex ?? targetSentenceIdx
+      );
+      setElapsedSeconds(rewoundSec);
+      setIsTimerRunning(false);
       if (rewTok) {
         pushVoiceDebugLog(
-          `[${Math.round(performance.now() % 100000)}][MANUAL_REW] -> ${targetTokenIdx}:${rewTok.word}(s${rewTok.sentenceIndex})`
+          `[${Math.round(performance.now() % 100000)}][MANUAL_REW] -> ${targetTokenIdx}:${rewTok.word}(s${rewTok.sentenceIndex}) timer=${rewoundSec}s`
         );
       }
       hasSpokenStartedRef.current = false;
@@ -361,9 +382,15 @@ export function App() {
       resetVoiceJumpLocks();
       tokenIndexRef.current = targetTokenIdx;
       const advTok = tokens[targetTokenIdx];
+      const seekSec = readingTimelineRef.current.seekToPosition(
+        targetTokenIdx,
+        advTok?.sentenceIndex ?? targetSentenceIdx
+      );
+      setElapsedSeconds(seekSec);
+      setIsTimerRunning(false);
       if (advTok) {
         pushVoiceDebugLog(
-          `[${Math.round(performance.now() % 100000)}][MANUAL_ADV] -> ${targetTokenIdx}:${advTok.word}(s${advTok.sentenceIndex})`
+          `[${Math.round(performance.now() % 100000)}][MANUAL_ADV] -> ${targetTokenIdx}:${advTok.word}(s${advTok.sentenceIndex}) timer=${seekSec}s`
         );
       }
       hasSpokenStartedRef.current = false;
@@ -475,18 +502,51 @@ export function App() {
     return () => clearTimeout(timer);
   }, [scripts, cloudConfig.token, cloudConfig.autoSync]);
 
-  // Timer effect (실제 발화가 시작되었거나 수동 스크롤 재생 중일 때 카운트)
+  // 정밀 낭독 타이머 (음성 추적 모드에서는 실제로 대본을 읽고 있을 때만 누적, 침묵/대기 시 자동 일시 정지)
   useEffect(() => {
-    let interval: NodeJS.Timeout | null = null;
-    if (isPlaying && mode === 'prompt' && (!settings.voiceTracking || hasSpokenStarted)) {
-      interval = setInterval(() => {
-        setElapsedSeconds((prev) => prev + 1);
-      }, 1000);
+    if (!isPlaying || mode !== 'prompt') {
+      setIsTimerRunning(false);
+      return;
     }
+
+    let lastTickWall = performance.now();
+    const interval = setInterval(() => {
+      const now = performance.now();
+      const dtSec = Math.max(0, (now - lastTickWall) / 1000);
+      lastTickWall = now;
+
+      let activelyReading = false;
+      if (!settings.voiceTracking) {
+        activelyReading = true;
+      } else if (hasSpokenStartedRef.current) {
+        const sinceLastMatch =
+          lastMatchWallTimeRef.current > 0 ? now - lastMatchWallTimeRef.current : Infinity;
+        const sinceTranscript =
+          globalAudioState.lastTranscriptTime > 0
+            ? now - globalAudioState.lastTranscriptTime
+            : Infinity;
+        const sinceLoudVoice =
+          globalAudioState.lastLoudVoiceTime > 0
+            ? now - globalAudioState.lastLoudVoiceTime
+            : Infinity;
+
+        // 최근 1.6초 내 대본 매칭이 있었거나, 매칭 직후(3.0초 이내)에 실제 음성이 이어지고 있을 때만 시간 누적
+        activelyReading =
+          sinceLastMatch < 1600 ||
+          (sinceLastMatch < 3000 && (sinceTranscript < 1000 || sinceLoudVoice < 800));
+      }
+
+      if (activelyReading) {
+        const nextSec = readingTimelineRef.current.tick(dtSec);
+        setElapsedSeconds((prev) => (prev === nextSec ? prev : nextSec));
+      }
+      setIsTimerRunning((prev) => (prev === activelyReading ? prev : activelyReading));
+    }, 100);
+
     return () => {
-      if (interval) clearInterval(interval);
+      clearInterval(interval);
     };
-  }, [isPlaying, mode, settings.voiceTracking, hasSpokenStarted]);
+  }, [isPlaying, mode, settings.voiceTracking]);
 
   // Initialize ProSpeechTracker (Deepgram Nova-3/2 · Soniox v6 · OpenAI Transcribe · Chrome)
   useEffect(() => {
@@ -654,6 +714,8 @@ export function App() {
           tokenIndexRef.current = matchIdx;
           lastMatchWallTimeRef.current = now;
           missedMatchStreakRef.current = 0;
+          // 현재 어절/문장 도달 시점을 타임라인에 기록 (NG 시 윗부분 시간대 정밀 복원용)
+          readingTimelineRef.current.recordProgress(matchIdx, targetSent);
           globalAudioState.matchStatus =
             spokenSentDelta >= 2 || jumpDist >= 15 ? 'resyncing' : 'matched';
 
@@ -718,6 +780,12 @@ export function App() {
         lastManualJumpTimeRef.current = performance.now();
         resetVoiceJumpLocks();
         tokenIndexRef.current = startTokenIdx;
+        const seekSec = readingTimelineRef.current.seekToPosition(
+          startTokenIdx,
+          tokens[startTokenIdx]?.sentenceIndex ?? -1
+        );
+        setElapsedSeconds(seekSec);
+        setIsTimerRunning(false);
         hasSpokenStartedRef.current = false;
         setCurrentSpokenTokenIndex(startTokenIdx);
         setHasSpokenStarted(false);
@@ -725,27 +793,30 @@ export function App() {
       }
       return nextPlaying;
     });
-  }, [resetVoiceJumpLocks]);
+  }, [resetVoiceJumpLocks, tokens]);
 
   const handleReset = useCallback(() => {
     lastManualJumpTimeRef.current = performance.now();
     resetVoiceJumpLocks();
+    readingTimelineRef.current.reset(firstSpokenTokenIndex);
     globalAudioState.matchStatus = 'idle';
     setIsPlaying(true);
     hasSpokenStartedRef.current = false;
     setHasSpokenStarted(false);
+    setIsTimerRunning(false);
     tokenIndexRef.current = 0;
     setCurrentSpokenTokenIndex(0);
     setManualJumpRevision(0);
     setResetRevision((r) => r + 1);
     setElapsedSeconds(0);
     setProgressPercent(0);
-  }, []);
+  }, [resetVoiceJumpLocks, firstSpokenTokenIndex]);
 
   const handleBackToEdit = useCallback(() => {
     setIsPlaying(false);
     hasSpokenStartedRef.current = false;
     setHasSpokenStarted(false);
+    setIsTimerRunning(false);
     setMode('edit');
     setEditorStage('ready');
     setSpeechError(null);
@@ -754,6 +825,7 @@ export function App() {
   const handleStartPrompter = useCallback(() => {
     lastManualJumpTimeRef.current = performance.now();
     resetVoiceJumpLocks();
+    readingTimelineRef.current.reset(firstSpokenTokenIndex);
     globalAudioState.matchStatus = 'idle';
     const header = [
       `=== Smart Teleprompter Pro Voice Debug Log (engine="${getActiveEngineLabel(sttConfigRef.current)}", title="${activeScript?.title || '제목 없음'}", lines=${lines.length}, tokens=${tokens.length}) ===`,
@@ -763,6 +835,7 @@ export function App() {
     setIsPlaying(true);
     hasSpokenStartedRef.current = false;
     setHasSpokenStarted(false); // 강사가 처음 말하기 전에는 절대 혼자 스크롤되지 않음!
+    setIsTimerRunning(false);
     tokenIndexRef.current = 0;
     setCurrentSpokenTokenIndex(0);
     setManualJumpRevision(0);
@@ -770,7 +843,7 @@ export function App() {
     setElapsedSeconds(0);
     setProgressPercent(0);
     setSpeechError(null);
-  }, [lines, tokens, activeScript?.title, resetVoiceJumpLocks]);
+  }, [lines, tokens, activeScript?.title, resetVoiceJumpLocks, firstSpokenTokenIndex]);
 
   const handleUpdateSettings = useCallback((newSettings: Partial<PrompterSettings>) => {
     setSettings((prev) => ({ ...prev, ...newSettings }));
@@ -780,16 +853,19 @@ export function App() {
     setSettings((prev) => ({ ...prev, voiceTracking: !prev.voiceTracking }));
   }, []);
 
-  // 마우스로 특정 문장을 클릭하거나 휠로 위치를 지정했을 때 호출 (클릭한 문장을 읽는 위치에 올리고 강사가 말할 때까지 대기)
+  // 마우스로 특정 문장을 클릭하거나 휠로 위치를 지정했을 때 호출 (클릭한 문장을 읽는 위치에 올리고 해당 시간대로 복원 후 대기)
   const handleSelectTokenIndex = useCallback((index: number, startPlaying: boolean = false) => {
     lastManualJumpTimeRef.current = performance.now();
     resetVoiceJumpLocks();
     globalAudioState.matchStatus = 'idle';
     tokenIndexRef.current = index;
     const selTok = tokens[index];
+    const seekSec = readingTimelineRef.current.seekToPosition(index, selTok?.sentenceIndex ?? -1);
+    setElapsedSeconds(seekSec);
+    setIsTimerRunning(false);
     if (selTok) {
       pushVoiceDebugLog(
-        `[${Math.round(performance.now() % 100000)}][MANUAL] -> ${index}:${selTok.word}(s${selTok.sentenceIndex})`
+        `[${Math.round(performance.now() % 100000)}][MANUAL] -> ${index}:${selTok.word}(s${selTok.sentenceIndex}) timer=${seekSec}s`
       );
     }
     hasSpokenStartedRef.current = false;
@@ -807,9 +883,12 @@ export function App() {
       resetVoiceJumpLocks();
       tokenIndexRef.current = index;
       const selTok = tokens[index];
+      const seekSec = readingTimelineRef.current.seekToPosition(index, selTok?.sentenceIndex ?? -1);
+      setElapsedSeconds(seekSec);
+      setIsTimerRunning(false);
       if (selTok) {
         pushVoiceDebugLog(
-          `[${Math.round(performance.now() % 100000)}][MANUAL] -> ${index}:${selTok.word}(s${selTok.sentenceIndex})`
+          `[${Math.round(performance.now() % 100000)}][MANUAL] -> ${index}:${selTok.word}(s${selTok.sentenceIndex}) timer=${seekSec}s`
         );
       }
       hasSpokenStartedRef.current = false;
@@ -817,9 +896,11 @@ export function App() {
       lastManualJumpTimeRef.current = performance.now();
       setHasSpokenStarted(false); // 수동 스크롤/휠로 위치를 바꾼 경우 화자가 다시 읽을 때까지 대기
     } else if (index > tokenIndexRef.current) {
-      // 수동 자동 스크롤 또는 의역 순항 중에는 ref만 조용히 동기화해 불필요한 App/PrompterScreen 리렌더링 차단
+      // 수동 자동 스크롤 중에는 타임라인 체크포인트와 ref만 조용히 동기화
+      const tok = tokens[index];
+      readingTimelineRef.current.recordProgress(index, tok?.sentenceIndex ?? -1);
       pushVoiceDebugLog(
-        `[${Math.round(performance.now() % 100000)}] GLIDE_SYNC ${tokenIndexRef.current} -> ${index}:${tokens[index]?.word || ''}(s${tokens[index]?.sentenceIndex ?? -1})`
+        `[${Math.round(performance.now() % 100000)}] GLIDE_SYNC ${tokenIndexRef.current} -> ${index}:${tok?.word || ''}(s${tok?.sentenceIndex ?? -1})`
       );
       tokenIndexRef.current = index;
     }
@@ -1059,6 +1140,7 @@ export function App() {
             settings={settings}
             onUpdateSettings={handleUpdateSettings}
             elapsedSeconds={elapsedSeconds}
+            isTimerRunning={isTimerRunning}
             progressPercent={progressPercent}
             isListening={isListening}
             onToggleVoiceTracking={handleToggleVoiceTracking}

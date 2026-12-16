@@ -132,6 +132,7 @@ interface ControlBarProps {
   settings: PrompterSettings;
   onUpdateSettings: (newSettings: Partial<PrompterSettings>) => void;
   elapsedSeconds: number;
+  isTimerRunning?: boolean;
   progressPercent: number;
   isListening: boolean;
   onToggleVoiceTracking: () => void;
@@ -154,6 +155,7 @@ const ControlBarComponent: React.FC<ControlBarProps> = ({
   settings,
   onUpdateSettings,
   elapsedSeconds,
+  isTimerRunning = false,
   progressPercent,
   isListening,
   onToggleVoiceTracking,
@@ -276,9 +278,27 @@ const ControlBarComponent: React.FC<ControlBarProps> = ({
               </button>
 
               {settings.showTimer && (
-                <div className="px-4 py-2.5 rounded-xl bg-[#0d0e12]/95 border border-gray-800 text-base font-mono font-bold text-emerald-400 flex items-center gap-2">
-                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
+                <div
+                  className={`px-4 py-2.5 rounded-xl bg-[#0d0e12]/95 border text-base font-mono font-bold flex items-center gap-2 transition-colors ${
+                    isTimerRunning
+                      ? 'border-emerald-500/60 text-emerald-400'
+                      : 'border-gray-800 text-gray-400'
+                  }`}
+                  title={
+                    isTimerRunning
+                      ? '실제 대본 낭독 시간 측정 중 (NG로 위로 이동 시 해당 시점 시간으로 자동 복원)'
+                      : '발화 대기 중 (대본을 읽기 시작하면 시간이 흐릅니다)'
+                  }
+                >
+                  <span
+                    className={`w-2.5 h-2.5 rounded-full ${
+                      isTimerRunning ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400/70'
+                    }`}
+                  />
                   <span>{formatTime(elapsedSeconds)}</span>
+                  {!isTimerRunning && (
+                    <span className="text-[11px] font-sans font-semibold text-gray-500">대기</span>
+                  )}
                 </div>
               )}
 
